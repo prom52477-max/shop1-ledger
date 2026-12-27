@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
   Check,
+  Cloud,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -10,7 +12,9 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Printer,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -34,6 +38,11 @@ import {
   type AiVisionProvider,
   type GeminiVisionModel,
 } from '../../utils/aiVision';
+import {
+  RECOMMENDED_FIRESTORE_RULES,
+  type CloudSyncStatus,
+  type FirebaseSparkConfig,
+} from '../../utils/firebaseSync';
 import {
   exportCatalogCSV,
   exportCreditsCSV,
@@ -70,6 +79,11 @@ interface BackupSettingsViewProps {
   onOpenCreditNoteStudio?: () => void;
   onPinConfigChange?: () => void;
   onLockNow?: () => void;
+  cloudStatus?: CloudSyncStatus;
+  savedFirebaseConfig?: FirebaseSparkConfig | null;
+  onConnectFirebase?: (rawConfig: string) => Promise<{ ok: boolean; error?: string }>;
+  onSyncCloudNow?: () => Promise<{ ok: boolean; error?: string }>;
+  onDisconnectFirebase?: () => Promise<void>;
 }
 
 export const BackupSettingsView: React.FC<BackupSettingsViewProps> = ({
@@ -83,6 +97,11 @@ export const BackupSettingsView: React.FC<BackupSettingsViewProps> = ({
   onOpenCreditNoteStudio,
   onPinConfigChange,
   onLockNow,
+  cloudStatus,
+  savedFirebaseConfig,
+  onConnectFirebase,
+  onSyncCloudNow,
+  onDisconnectFirebase,
 }) => {
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
@@ -112,6 +131,39 @@ export const BackupSettingsView: React.FC<BackupSettingsViewProps> = ({
   const [pinNotice, setPinNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [showAudit, setShowAudit] = useState(false);
   const [auditLogs, setAuditLogs] = useState(() => loadAuditLogs());
+
+  // Optional Free Firebase Spark Plan (BYO config — zero credit card)
+  const [firebaseDraft, setFirebaseDraft] = useState(() =>
+    savedFirebaseConfig ? JSON.stringify(savedFirebaseConfig, null, 2) : '',
+  );
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbNotice, setFbNotice] = useState<{ ok: boolean; message: string } | null>(null);
+  const [copiedRules, setCopiedRules] = useState(false);
+
+  const handleConnectSpark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onConnectFirebase) return;
+    setFbBusy(true);
+    setFbNotice(null);
+    const res = await onConnectFirebase(firebaseDraft);
+    setFbBusy(false);
+    setFbNotice(
+      res.ok
+        ? { ok: true, message: 'เชื่อมต่อและเข้าสู่ระบบ Firebase Spark เรียบร้อยแล้ว ข้อมูลจะซิงก์แบบ Real-time' }
+        : { ok: false, message: res.error || 'เชื่อมต่อไม่สำเร็จ' },
+    );
+    refreshAudit();
+  };
+
+  const handleCopyRules = async () => {
+    try {
+      await navigator.clipboard.writeText(RECOMMENDED_FIRESTORE_RULES);
+      setCopiedRules(true);
+      window.setTimeout(() => setCopiedRules(false), 1800);
+    } catch {
+      setFbNotice({ ok: false, message: 'คัดลอกอัตโนมัติไม่ได้ กรุณาเปิดไฟล์ firestore.rules ในโปรเจกต์เพื่อคัดลอก' });
+    }
+  };
 
   const pinStrength = evaluatePinStrength(pinDraft);
 
@@ -728,6 +780,129 @@ export const BackupSettingsView: React.FC<BackupSettingsViewProps> = ({
               พิมพ์ / PDF
             </Button>
           </div>
+        </Card>
+
+        <Card padding="md" className="space-y-3 border-[#BFDBFE]">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A] flex items-center gap-1.5">
+                <Cloud className="w-4 h-4 text-[#2563EB]" />
+                ซิงก์ฐานข้อมูล Firebase ฟรี (Spark Plan — ไม่ต้องผูกบัตร)
+              </h2>
+              <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
+                ทางเลือกฟรีสำหรับซิงก์ข้อมูลร้านแบบ Real-time ข้ามมือถือและคอม โดยไม่บังคับผูกบัตรเครดิต
+              </p>
+            </div>
+            <span
+              className={[
+                'text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap',
+                cloudStatus?.signedIn
+                  ? 'bg-[#ECFDF5] text-[#047857]'
+                  : 'bg-[#F1F5F9] text-[#475569]',
+              ].join(' ')}
+            >
+              {cloudStatus?.signedIn ? 'ซิงก์คลาวด์แล้ว' : 'เก็บในเครื่อง'}
+            </span>
+          </div>
+
+          <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-3 text-xs text-[#475569] space-y-1 leading-relaxed">
+            <p>
+              1. สร้างโปรเจกต์ฟรี (Spark Plan ไม่ต้องผูกบัตร) ที่{' '}
+              <a
+                href="https://console.firebase.google.com/?utm_source=antigravity"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#2563EB] font-semibold hover:underline inline-flex items-center gap-0.5"
+              >
+                Firebase Console
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </p>
+            <p>2. เปิด <strong>Firestore Database</strong> และ <strong>Authentication -&gt; Google</strong> แล้วเพิ่มโดเมน <code className="text-[11px] bg-white px-1 rounded border border-[#E2E8F0]">{window.location.hostname || 'prom52477-max.github.io'}</code> ใน Authorized domains</p>
+            <p>3. กดคัดลอก Security Rules ด้านล่างไปวางในแท็บ Firestore Rules แล้ววาง <code className="text-[11px]">firebaseConfig</code> จาก Project Settings</p>
+          </div>
+
+          {cloudStatus?.signedIn ? (
+            <div className="space-y-2.5">
+              <div className="rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-2 text-xs text-[#065F46] space-y-0.5">
+                <div className="font-semibold">
+                  บัญชี: {cloudStatus.userEmail || cloudStatus.userName || 'เชื่อมต่อแล้ว'}
+                </div>
+                {cloudStatus.lastSyncedAt && (
+                  <div>ซิงก์ล่าสุด: {new Date(cloudStatus.lastSyncedAt).toLocaleString('th-TH')}</div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={Boolean(cloudStatus.syncing)}
+                  onClick={async () => {
+                    if (!onSyncCloudNow) return;
+                    const res = await onSyncCloudNow();
+                    setFbNotice(
+                      res.ok
+                        ? { ok: true, message: 'ซิงก์ข้อมูลขึ้นคลาวด์สำเร็จแล้ว' }
+                        : { ok: false, message: res.error || 'ซิงก์ไม่สำเร็จ' },
+                    );
+                  }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudStatus.syncing ? 'animate-spin' : ''}`} />
+                  ซิงก์ขึ้นคลาวด์ทันที
+                </Button>
+                <Button variant="secondary" size="sm" onClick={handleCopyRules}>
+                  {copiedRules ? <Check className="w-3.5 h-3.5 text-[#059669]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedRules ? 'คัดลอก Rules แล้ว' : 'คัดลอก Security Rules'}
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={async () => {
+                    if (!onDisconnectFirebase) return;
+                    await onDisconnectFirebase();
+                    setFbNotice({ ok: true, message: 'ตัดการเชื่อมต่อคลาวด์แล้ว (ข้อมูลในเครื่องยังอยู่ครบ)' });
+                    refreshAudit();
+                  }}
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  ตัดการเชื่อมต่อ
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleConnectSpark} className="space-y-2.5">
+              <textarea
+                rows={4}
+                value={firebaseDraft}
+                onChange={(e) => setFirebaseDraft(e.target.value)}
+                placeholder={'{\n  "apiKey": "...",\n  "authDomain": "your-app.firebaseapp.com",\n  "projectId": "your-app",\n  "appId": "..."\n}'}
+                className="w-full p-2.5 rounded-lg border border-[#CBD5E1] text-xs font-mono focus:border-[#2563EB] focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button type="button" variant="secondary" size="sm" onClick={handleCopyRules}>
+                  {copiedRules ? <Check className="w-3.5 h-3.5 text-[#059669]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedRules ? 'คัดลอก Rules แล้ว' : 'คัดลอก Security Rules'}
+                </Button>
+                <Button type="submit" variant="primary" size="sm" disabled={fbBusy || !onConnectFirebase}>
+                  {fbBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                  เชื่อมต่อ + เข้าสู่ระบบ Google
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {(fbNotice || cloudStatus?.error) && (
+            <p
+              className={[
+                'text-xs rounded-lg px-3 py-2 border',
+                fbNotice?.ok && !cloudStatus?.error
+                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                  : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]',
+              ].join(' ')}
+            >
+              {cloudStatus?.error || fbNotice?.message}
+            </p>
+          )}
         </Card>
 
         <Card padding="md" className="flex flex-wrap items-center justify-between gap-3 border-[#FECACA]">

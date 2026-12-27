@@ -12,6 +12,20 @@ import type {
   ZoneSummary,
 } from '../types/shop';
 import { generateId, getCurrentTimeHHMM, getDaysMeta, getTodayISO } from '../utils/format';
+import {
+  clearFirebaseSparkConfig,
+  INITIAL_CLOUD_STATUS,
+  loadFirebaseSparkConfig,
+  parseFirebaseConfigInput,
+  pushShopStateToFirebase,
+  saveFirebaseSparkConfig,
+  signInFirebaseSpark,
+  signOutFirebaseSpark,
+  startFirebaseCloudSession,
+  type CloudSyncStatus,
+  type FirebaseSparkConfig,
+} from '../utils/firebaseSync';
+import { appendAuditLog } from '../utils/security';
 
 const STORAGE_KEY = 'shop1_pro_ledger_v1';
 
@@ -60,11 +74,22 @@ function loadInitialState(): ShopState {
 
 export function useShopStore() {
   const [state, setState] = useState<ShopState>(loadInitialState);
+  const stateRef = useRef<ShopState>(state);
   const undoStackRef = useRef<ShopState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [toast, setToast] = useState<ToastNotice | null>(null);
+  const [firebaseConfig, setFirebaseConfig] = useState<FirebaseSparkConfig | null>(() =>
+    loadFirebaseSparkConfig(),
+  );
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(() => ({
+    ...INITIAL_CLOUD_STATUS,
+    configured: Boolean(loadFirebaseSparkConfig()),
+  }));
+  const skipNextPushRef = useRef(false);
+  const pushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    stateRef.current = state;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
@@ -75,8 +100,74 @@ export function useShopStore() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
     };
   }, []);
+
+  // Attach lazy Firebase Spark real-time session ONLY when user saved a config
+  useEffect(() => {
+    if (!firebaseConfig) {
+      setCloudStatus(INITIAL_CLOUD_STATUS);
+      return undefined;
+    }
+    let cleanup: (() => void) | null = null;
+    let active = true;
+    startFirebaseCloudSession(firebaseConfig, {
+      onStatus: (patch) => {
+        if (active) setCloudStatus((prev) => ({ ...prev, ...patch }));
+      },
+      onRemoteState: (remoteState, remoteUpdatedAt) => {
+        if (!active) return;
+        const localUpdatedAt = stateRef.current.meta.updatedAt || '';
+        if (!remoteUpdatedAt || remoteUpdatedAt >= localUpdatedAt) {
+          skipNextPushRef.current = true;
+          setState(remoteState);
+        }
+      },
+      onRemoteEmpty: () => {
+        if (!active) return;
+        const cur = stateRef.current;
+        if (cur.transactions.length > 0 || cur.credits.length > 0 || cur.shelfItems.length > 0 || cur.catalog.length > 0) {
+          void pushShopStateToFirebase(firebaseConfig, cur);
+        }
+      },
+    }).then((unsub) => {
+      if (active) cleanup = unsub;
+      else unsub();
+    });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, [firebaseConfig]);
+
+  // Debounced push to Cloud Firestore when local state changes while signed in
+  useEffect(() => {
+    if (!firebaseConfig || !cloudStatus.signedIn) return undefined;
+    if (skipNextPushRef.current) {
+      skipNextPushRef.current = false;
+      return undefined;
+    }
+    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    pushTimerRef.current = window.setTimeout(() => {
+      setCloudStatus((prev) => ({ ...prev, syncing: true }));
+      void pushShopStateToFirebase(firebaseConfig, state).then((res) => {
+        if (res.ok) {
+          setCloudStatus((prev) => ({
+            ...prev,
+            syncing: false,
+            lastSyncedAt: res.updatedAt,
+            error: null,
+          }));
+        } else {
+          setCloudStatus((prev) => ({ ...prev, syncing: false, error: res.error }));
+        }
+      });
+    }, 700);
+    return () => {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+    };
+  }, [state, firebaseConfig, cloudStatus.signedIn]);
 
   const showToast = useCallback(
     (message: string, tone: ToastNotice['tone'] = 'slate', snapshotForUndo?: ShopState) => {
@@ -778,12 +869,53 @@ export function useShopStore() {
     };
   }, [state]);
 
+  const connectFirebaseSpark = useCallback(
+    async (rawConfig: string): Promise<{ ok: boolean; error?: string }> => {
+      const parsed = parseFirebaseConfigInput(rawConfig);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      const authRes = await signInFirebaseSpark(parsed.config);
+      if (!authRes.ok) return { ok: false, error: authRes.error };
+      saveFirebaseSparkConfig(parsed.config);
+      setFirebaseConfig(parsed.config);
+      showToast('เชื่อมต่อ Firebase Spark และเข้าสู่ระบบแล้ว', 'emerald');
+      return { ok: true };
+    },
+    [showToast],
+  );
+
+  const syncCloudNow = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseConfig) return { ok: false, error: 'ยังไม่ได้ตั้งค่า Firebase Spark' };
+    setCloudStatus((prev) => ({ ...prev, syncing: true, error: null }));
+    const res = await pushShopStateToFirebase(firebaseConfig, stateRef.current);
+    if (res.ok) {
+      setCloudStatus((prev) => ({ ...prev, syncing: false, lastSyncedAt: res.updatedAt, error: null }));
+      showToast('ซิงก์ข้อมูลขึ้น Firebase Spark แล้ว', 'emerald');
+      return { ok: true };
+    }
+    setCloudStatus((prev) => ({ ...prev, syncing: false, error: res.error }));
+    return { ok: false, error: res.error };
+  }, [firebaseConfig, showToast]);
+
+  const disconnectFirebaseSpark = useCallback(async () => {
+    await signOutFirebaseSpark();
+    clearFirebaseSparkConfig();
+    setFirebaseConfig(null);
+    setCloudStatus(INITIAL_CLOUD_STATUS);
+    appendAuditLog('ตัดการเชื่อมต่อ Firebase Spark', 'กลับไปเก็บข้อมูลเฉพาะในเครื่องนี้', 'info');
+    showToast('ตัดการเชื่อมต่อคลาวด์แล้ว (ข้อมูลในเครื่องยังอยู่ครบ)', 'slate');
+  }, [showToast]);
+
   return {
     state,
     derived,
     toast,
     dismissToast,
     undoLastAction,
+    cloudStatus,
+    firebaseConfig,
+    connectFirebaseSpark,
+    syncCloudNow,
+    disconnectFirebaseSpark,
     addTransaction,
     importTransactionsBulk,
     updateTransaction,

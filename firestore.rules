@@ -1,0 +1,80 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection: shop_ledgers/{ownerId}
+//   - ownerId: string (required, immutable, matches auth.uid)
+//   - version: number (required, == 1)
+//   - meta: map { shopName: string <= 120, dailyGoal: number >= 0, updatedAt: string <= 64 }
+//   - transactions: list (<= 5000)
+//   - credits: list (<= 5000)
+//   - shelfItems: list (<= 5000)
+//   - catalog: list (<= 5000)
+//   - updatedAt: string (required, <= 64)
+//
+// Access Matrix:
+// Collection shop_ledgers/{ownerId} ->
+//   get, list, delete: authenticated owner only (request.auth.uid == ownerId)
+//   create: authenticated owner only, ownerId == ownerId, valid schema
+//   update: authenticated owner only, ownerId immutable, valid schema
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerId) {
+      return isAuthenticated() && request.auth.uid == ownerId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidShopLedger(data) {
+      return hasRequiredFields(['ownerId', 'version', 'meta', 'transactions', 'credits', 'shelfItems', 'catalog', 'updatedAt'])
+        && hasOnlyAllowedFields(['ownerId', 'version', 'meta', 'transactions', 'credits', 'shelfItems', 'catalog', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && data.version == 1
+        && data.meta is map
+        && data.meta.keys().hasAll(['shopName', 'dailyGoal', 'updatedAt'])
+        && data.meta.shopName is string
+        && data.meta.shopName.size() <= 120
+        && data.meta.dailyGoal is number
+        && data.meta.dailyGoal >= 0
+        && data.meta.updatedAt is string
+        && data.meta.updatedAt.size() <= 64
+        && data.transactions is list
+        && data.transactions.size() <= 5000
+        && data.credits is list
+        && data.credits.size() <= 5000
+        && data.shelfItems is list
+        && data.shelfItems.size() <= 5000
+        && data.catalog is list
+        && data.catalog.size() <= 5000
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 64;
+    }
+
+    match /shop_ledgers/{ownerId} {
+      allow get, list: if isOwner(ownerId);
+      allow create: if isOwner(ownerId)
+        && request.resource.data.ownerId == ownerId
+        && isValidShopLedger(request.resource.data);
+      allow update: if isOwner(ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidShopLedger(request.resource.data);
+      allow delete: if isOwner(ownerId);
+    }
+  }
+}

@@ -325,7 +325,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.12 }}
             onClick={onClose}
-            className="fixed inset-0 bg-[#0F172A]/45 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-[#0F172A]/50 sm:backdrop-blur-[2px]"
           />
           <motion.div
             initial={{ opacity: 0, y: -8, scale: 0.98 }}

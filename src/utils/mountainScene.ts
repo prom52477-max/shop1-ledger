@@ -419,23 +419,26 @@ function drawScene(isNight: boolean): HTMLCanvasElement {
 }
 
 function makeBlurredCopy(src: HTMLCanvasElement): HTMLCanvasElement {
+  const bw = Math.round(STAGE_W / 2);
+  const bh = Math.round(STAGE_H / 2);
   const out = document.createElement('canvas');
-  out.width = STAGE_W;
-  out.height = STAGE_H;
+  out.width = bw;
+  out.height = bh;
   const octx = out.getContext('2d')!;
-  const pad = 40;
+  const pad = 24;
   const tmp = document.createElement('canvas');
-  tmp.width = STAGE_W + pad * 2;
-  tmp.height = STAGE_H + pad * 2;
+  tmp.width = bw + pad * 2;
+  tmp.height = bh + pad * 2;
   const tctx = tmp.getContext('2d')!;
-  tctx.drawImage(src, pad, pad);
-  tctx.drawImage(src, 0, 0, STAGE_W, 1, pad, 0, STAGE_W, pad);
-  tctx.drawImage(src, 0, STAGE_H - 1, STAGE_W, 1, pad, STAGE_H + pad, STAGE_W, pad);
-  tctx.drawImage(src, 0, 0, 1, STAGE_H, 0, pad, pad, STAGE_H);
-  tctx.drawImage(src, STAGE_W - 1, 0, 1, STAGE_H, STAGE_W + pad, pad, pad, STAGE_H);
+  tctx.drawImage(src, 0, 0, STAGE_W, STAGE_H, pad, pad, bw, bh);
+  // Clamp-edge padding so blur does not bleed dark corners
+  tctx.drawImage(tmp, pad, pad, bw, 1, pad, 0, bw, pad);
+  tctx.drawImage(tmp, pad, pad + bh - 1, bw, 1, pad, pad + bh, bw, pad);
+  tctx.drawImage(tmp, pad, pad, 1, bh, 0, pad, pad, bh);
+  tctx.drawImage(tmp, pad + bw - 1, pad, 1, bh, pad + bw, pad, pad, bh);
 
   if (typeof (octx as { filter?: string }).filter === 'string') {
-    octx.filter = 'blur(18px) saturate(118%)';
+    octx.filter = 'blur(10px) saturate(118%)';
     octx.drawImage(tmp, -pad, -pad);
     octx.filter = 'none';
   } else {
@@ -443,18 +446,46 @@ function makeBlurredCopy(src: HTMLCanvasElement): HTMLCanvasElement {
     s1.width = 180;
     s1.height = 112;
     s1.getContext('2d')!.drawImage(src, 0, 0, 180, 112);
-    (octx as CanvasRenderingContext2D).drawImage(s1, 0, 0, STAGE_W, STAGE_H);
+    (octx as CanvasRenderingContext2D).drawImage(s1, 0, 0, bw, bh);
   }
   return out;
 }
 
-export function createMountainTextures(): MountainTextureSet {
-  const day = drawScene(false);
-  const night = drawScene(true);
-  return {
-    day,
-    dayBlur: makeBlurredCopy(day),
-    night,
-    nightBlur: makeBlurredCopy(night),
+let cachedBaseTextures: { day: HTMLCanvasElement; night: HTMLCanvasElement } | null = null;
+let cachedTextures: MountainTextureSet | null = null;
+
+export function createMountainBaseTextures(): { day: HTMLCanvasElement; night: HTMLCanvasElement } {
+  if (cachedBaseTextures) return cachedBaseTextures;
+  cachedBaseTextures = {
+    day: drawScene(false),
+    night: drawScene(true),
   };
+  return cachedBaseTextures;
+}
+
+export function createMountainTextures(): MountainTextureSet {
+  if (cachedTextures) return cachedTextures;
+  const base = createMountainBaseTextures();
+  cachedTextures = {
+    day: base.day,
+    dayBlur: makeBlurredCopy(base.day),
+    night: base.night,
+    nightBlur: makeBlurredCopy(base.night),
+  };
+  return cachedTextures;
+}
+
+export function paintBackdropCanvas(
+  target: HTMLCanvasElement,
+  source: HTMLCanvasElement,
+  maxWidth = STAGE_W,
+): void {
+  const w = Math.min(STAGE_W, Math.max(360, Math.round(maxWidth)));
+  const h = Math.round((w * STAGE_H) / STAGE_W);
+  target.width = w;
+  target.height = h;
+  const ctx = target.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(source, 0, 0, w, h);
 }

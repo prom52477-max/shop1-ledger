@@ -1,16 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 import { createMountainTextures, STAGE_H, STAGE_W } from '../../utils/mountainScene';
-import {
-  LIQUID_LAYOUTS,
-  SIDEBAR_RECT,
-  TOPBAR_RECT,
-  type GlassRect,
-  type LiquidPageIndex,
-} from './liquidLayouts';
+import type { ComputedDesktopLayout, GlassRect, LiquidPageIndex } from './liquidLayouts';
 
 interface LiquidGlassCanvasProps {
   page: LiquidPageIndex;
   isNight: boolean;
+  layout: ComputedDesktopLayout;
+  paused?: boolean;
   onWebglFallback?: (fallback: boolean) => void;
 }
 
@@ -24,18 +20,23 @@ interface CardSlot {
 }
 
 const MAX_CARDS = 9;
+const MAX_BUFFER_W = 1600;
 
-function padLayout(layout: readonly GlassRect[]): CardSlot[] {
+function padLayout(layout: readonly GlassRect[], viewW: number, viewH: number): CardSlot[] {
   const out: CardSlot[] = [];
   for (let i = 0; i < MAX_CARDS; i += 1) {
     if (i < layout.length) {
       const L = layout[i];
       out.push({ cx: L.x + L.w / 2, cy: L.y + L.h / 2, hw: L.w / 2, hh: L.h / 2, r: L.r, active: 1 });
     } else {
-      out.push({ cx: 846, cy: 490, hw: 110, hh: 70, r: 24, active: 0 });
+      out.push({ cx: viewW * 0.58, cy: viewH * 0.54, hw: 100, hh: 66, r: 22, active: 0 });
     }
   }
   return out;
+}
+
+function toCentered(r: GlassRect): [number, number, number, number] {
+  return [r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2];
 }
 
 function easeInOutCubic(t: number): number {
@@ -60,6 +61,8 @@ const VERT_SRC = `
   }
 `;
 
+// Optimized SDF shader: single mapCards per pixel, 2-tap forward normal,
+// skipped drop-shadow evaluations inside glass, aspect-preserving cover UV.
 const FRAG_SRC = `
   precision highp float;
   varying vec2 vUv;
@@ -70,11 +73,11 @@ const FRAG_SRC = `
   uniform sampler2D uTexNightBlur;
 
   uniform vec2 uRes;
+  uniform vec2 uTexRes;
   uniform float uNight;
   uniform float uMeltK;
   uniform vec2 uMouse;
   uniform float uMouseActive;
-  uniform float uTime;
 
   uniform vec4 uSidebarRect;
   uniform vec4 uTopBarRect;
@@ -83,6 +86,15 @@ const FRAG_SRC = `
 
   uniform vec4 uCardRect[9];
   uniform vec2 uCardMeta[9];
+
+  vec2 coverUv(vec2 uv) {
+    float viewAspect = uRes.x / max(uRes.y, 1.0);
+    float texAspect = uTexRes.x / max(uTexRes.y, 1.0);
+    vec2 scale = viewAspect > texAspect
+      ? vec2(1.0, texAspect / viewAspect)
+      : vec2(viewAspect / texAspect, 1.0);
+    return (uv - 0.5) * scale + 0.5;
+  }
 
   float sdRoundBox(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
@@ -128,58 +140,58 @@ const FRAG_SRC = `
 
   void main() {
     vec2 p = vUv * uRes;
-    vec3 bg = sampleBg(vUv);
+    vec2 bgUv = coverUv(vUv);
 
-    float d = mapAll(p);
     float dc = mapCards(p);
+    float ds = sdRoundBox(p - uSidebarRect.xy, uSidebarRect.zw, uSidebarR);
+    float dt = sdRoundBox(p - uTopBarRect.xy, uTopBarRect.zw, uTopBarR);
+    float d = min(dc, min(ds, dt));
 
-    // Soft ambient + directional drop shadow outside glass
-    float shadow = exp(-max(d, 0.0) * 0.060) * mix(0.24, 0.44, uNight);
-    float dShift = mapAll(p - vec2(0.0, 9.0));
-    float dropShadow = exp(-max(dShift, 0.0) * 0.048) * mix(0.18, 0.34, uNight);
-    vec3 outside = bg * (1.0 - clamp(shadow * 0.45 + dropShadow * 0.55, 0.0, 0.58));
-
-    if (d > 1.2) {
-      gl_FragColor = vec4(outside, 1.0);
-      return;
+    vec3 outside = vec3(0.0);
+    if (d > -1.5) {
+      vec3 bg = sampleBg(bgUv);
+      float shadow = exp(-max(d, 0.0) * 0.060) * mix(0.24, 0.44, uNight);
+      float dShift = mapAll(p - vec2(0.0, 9.0));
+      float dropShadow = exp(-max(dShift, 0.0) * 0.048) * mix(0.18, 0.34, uNight);
+      outside = bg * (1.0 - clamp(shadow * 0.45 + dropShadow * 0.55, 0.0, 0.58));
+      if (d > 1.2) {
+        gl_FragColor = vec4(outside, 1.0);
+        return;
+      }
     }
 
-    // Finite-difference SDF normal
+    // 2-tap forward difference SDF normal (half the SDF cost of central difference)
     float eps = 2.0;
     vec2 grad = vec2(
-      mapAll(p + vec2(eps, 0.0)) - mapAll(p - vec2(eps, 0.0)),
-      mapAll(p + vec2(0.0, eps)) - mapAll(p - vec2(0.0, eps))
+      mapAll(p + vec2(eps, 0.0)) - d,
+      mapAll(p + vec2(0.0, eps)) - d
     );
     vec2 n = normalize(grad + vec2(0.0001));
 
-    // Strong edge lens refraction + subtle RGB chromatic dispersion
+    // Edge lens refraction + subtle RGB chromatic dispersion
     float insideDist = max(-d, 0.0);
     float edgeBand = exp(-insideDist * 0.065);
     float meltBoost = 1.0 + (uMeltK / 150.0) * 0.65;
     vec2 refractOffset = -n * edgeBand * (36.0 * meltBoost) / uRes;
 
-    float rC = sampleBlur(vUv + refractOffset * 0.84).r;
-    float gC = sampleBlur(vUv + refractOffset * 1.00).g;
-    float bC = sampleBlur(vUv + refractOffset * 1.16).b;
+    float rC = sampleBlur(bgUv + refractOffset * 0.84).r;
+    float gC = sampleBlur(bgUv + refractOffset * 1.00).g;
+    float bC = sampleBlur(bgUv + refractOffset * 1.16).b;
     vec3 glassSample = vec3(rC, gC, bC);
 
-    // Adaptive frosted tint: boost white over darker mountain/lake pixels in morning mode
     float lum = dot(glassSample, vec3(0.299, 0.587, 0.114));
-    float dayWhiteAmt = clamp(mix(0.76, 0.48, smoothstep(0.20, 0.78, lum)), 0.44, 0.78);
+    float dayWhiteAmt = clamp(mix(0.78, 0.50, smoothstep(0.20, 0.78, lum)), 0.46, 0.80);
     vec3 dayGlass = mix(glassSample, vec3(0.985, 0.992, 1.0), dayWhiteAmt);
 
     vec3 nightBase = vec3(0.048, 0.095, 0.175);
-    vec3 nightGlass = mix(glassSample * 0.58, nightBase, 0.62);
-
+    vec3 nightGlass = mix(glassSample * 0.56, nightBase, 0.64);
     vec3 glassCol = mix(dayGlass, nightGlass, uNight);
 
-    // Liquid pulse highlight during Melt
     if (dc < 0.0 && uMeltK > 1.0) {
       float pulse = (uMeltK / 150.0) * 0.14 * edgeBand;
       glassCol += mix(vec3(0.85, 0.95, 1.0), vec3(0.35, 0.65, 1.0), uNight) * pulse;
     }
 
-    // Top-left specular bevel reflection
     float rimLine = exp(-insideDist * 0.28);
     float topLeft = clamp(dot(-n, normalize(vec2(0.72, 0.69))), 0.0, 1.0);
     float bottomRight = clamp(dot(n, normalize(vec2(0.72, 0.69))), 0.0, 1.0);
@@ -189,9 +201,8 @@ const FRAG_SRC = `
     float hairline = smoothstep(2.4, 0.0, abs(d + 1.0));
     glassCol = mix(glassCol, mix(vec3(1.0), vec3(0.78, 0.88, 1.0), uNight), hairline * mix(0.55, 0.28, uNight));
 
-    // Mouse-reactive glossy sheen
-    float md = length(p - uMouse);
-    float mouseGlow = exp(-md * md / 44000.0) * uMouseActive;
+    float mdr = length(p - uMouse) / 210.0;
+    float mouseGlow = exp(-mdr * mdr) * uMouseActive;
     glassCol += mix(vec3(1.0, 0.99, 0.97), vec3(0.68, 0.84, 1.0), uNight) * mouseGlow * mix(0.17, 0.15, uNight);
 
     float alpha = smoothstep(1.1, -1.1, d);
@@ -202,14 +213,19 @@ const FRAG_SRC = `
 export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
   page,
   isNight,
+  layout,
+  paused = false,
   onWebglFallback,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const scheduleDrawRef = useRef<() => void>(() => {});
+  const pausedRef = useRef(paused);
+  const layoutRef = useRef(layout);
 
   const animRef = useRef({
-    curCards: padLayout(LIQUID_LAYOUTS[0]),
-    fromCards: padLayout(LIQUID_LAYOUTS[0]),
-    toCards: padLayout(LIQUID_LAYOUTS[0]),
+    curCards: padLayout(layout.pages[page], layout.viewW, layout.viewH),
+    fromCards: padLayout(layout.pages[page], layout.viewW, layout.viewH),
+    toCards: padLayout(layout.pages[page], layout.viewW, layout.viewH),
     melting: false,
     meltStart: 0,
     nightCur: isNight ? 1 : 0,
@@ -217,11 +233,12 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
     nightTarget: isNight ? 1 : 0,
     nightStart: 0,
     nightAnimating: false,
-    mouseX: 720,
-    mouseY: 450,
+    mouseX: layout.viewW * 0.5,
+    mouseY: layout.viewH * 0.5,
     mouseActive: 0,
     lastPage: page,
     lastNight: isNight,
+    dirtyLayout: true,
   });
 
   // Trigger Melt transition when page changes
@@ -230,9 +247,10 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
     if (st.lastPage === page) return;
     st.lastPage = page;
     st.fromCards = st.curCards.map((c) => ({ ...c }));
-    st.toCards = padLayout(LIQUID_LAYOUTS[page]);
+    st.toCards = padLayout(layoutRef.current.pages[page], layoutRef.current.viewW, layoutRef.current.viewH);
     st.meltStart = performance.now();
     st.melting = true;
+    scheduleDrawRef.current();
   }, [page]);
 
   // Trigger 1.4s Day/Night crossfade
@@ -245,7 +263,30 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
     st.nightTarget = target;
     st.nightStart = performance.now();
     st.nightAnimating = true;
+    scheduleDrawRef.current();
   }, [isNight]);
+
+  // Update dynamic viewport layout cleanly on resize
+  useEffect(() => {
+    layoutRef.current = layout;
+    const st = animRef.current;
+    const nextCards = padLayout(layout.pages[page], layout.viewW, layout.viewH);
+    st.toCards = nextCards;
+    if (!st.melting) {
+      st.curCards = nextCards.map((c) => ({ ...c }));
+    }
+    st.dirtyLayout = true;
+    scheduleDrawRef.current();
+  }, [layout, page]);
+
+  // Pause redraws while full-screen modal covers the shader; refresh once when unpaused
+  useEffect(() => {
+    const wasPaused = pausedRef.current;
+    pausedRef.current = paused;
+    if (wasPaused && !paused) {
+      scheduleDrawRef.current();
+    }
+  }, [paused]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -253,7 +294,14 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
 
     let gl: WebGLRenderingContext | null = null;
     try {
-      gl = canvas.getContext('webgl', { alpha: false, antialias: true, preserveDrawingBuffer: false });
+      gl = canvas.getContext('webgl', {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: false,
+      });
     } catch {
       gl = null;
     }
@@ -328,52 +376,86 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
     gl.uniform1i(gl.getUniformLocation(prog, 'uTexDayBlur'), 1);
     gl.uniform1i(gl.getUniformLocation(prog, 'uTexNight'), 2);
     gl.uniform1i(gl.getUniformLocation(prog, 'uTexNightBlur'), 3);
+    gl.uniform2f(gl.getUniformLocation(prog, 'uTexRes'), STAGE_W, STAGE_H);
 
-    const toCentered = (r: GlassRect) => [r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2];
-    gl.uniform2f(gl.getUniformLocation(prog, 'uRes'), STAGE_W, STAGE_H);
-    gl.uniform4fv(gl.getUniformLocation(prog, 'uSidebarRect'), toCentered(SIDEBAR_RECT));
-    gl.uniform4fv(gl.getUniformLocation(prog, 'uTopBarRect'), toCentered(TOPBAR_RECT));
-    gl.uniform1f(gl.getUniformLocation(prog, 'uSidebarR'), SIDEBAR_RECT.r);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uTopBarR'), TOPBAR_RECT.r);
-
+    const uRes = gl.getUniformLocation(prog, 'uRes');
+    const uSidebarRect = gl.getUniformLocation(prog, 'uSidebarRect');
+    const uTopBarRect = gl.getUniformLocation(prog, 'uTopBarRect');
+    const uSidebarR = gl.getUniformLocation(prog, 'uSidebarR');
+    const uTopBarR = gl.getUniformLocation(prog, 'uTopBarR');
     const uNight = gl.getUniformLocation(prog, 'uNight');
     const uMeltK = gl.getUniformLocation(prog, 'uMeltK');
     const uMouse = gl.getUniformLocation(prog, 'uMouse');
     const uMouseActive = gl.getUniformLocation(prog, 'uMouseActive');
-    const uTime = gl.getUniformLocation(prog, 'uTime');
     const uCardRect = gl.getUniformLocation(prog, 'uCardRect');
     const uCardMeta = gl.getUniformLocation(prog, 'uCardMeta');
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = STAGE_W * dpr;
-    canvas.height = STAGE_H * dpr;
-    gl.viewport(0, 0, canvas.width, canvas.height);
-
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    const meltDuration = reducedMotion ? 220 : 1100;
-    const nightDuration = reducedMotion ? 240 : 1400;
-
-    const onMouseMove = (e: MouseEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const x = ((e.clientX - rect.left) / rect.width) * STAGE_W;
-      const y = ((e.clientY - rect.top) / rect.height) * STAGE_H;
-      animRef.current.mouseX = x;
-      animRef.current.mouseY = y;
-      animRef.current.mouseActive = x >= 0 && x <= STAGE_W && y >= 0 && y <= STAGE_H ? 1 : 0;
-    };
-    const onMouseLeave = () => {
-      animRef.current.mouseActive = 0;
-    };
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseleave', onMouseLeave);
+    const meltDuration = reducedMotion ? 200 : 1050;
+    const nightDuration = reducedMotion ? 220 : 1350;
 
     const rectArr = new Float32Array(MAX_CARDS * 4);
     const metaArr = new Float32Array(MAX_CARDS * 2);
     let rafId = 0;
+    let resScale = 1;
+    let lastFrameAt = 0;
+    let frameSamples = 0;
+    let frameDeltaSum = 0;
+    let failedOut = false;
+
+    const syncLayoutUniforms = () => {
+      const L = layoutRef.current;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      const scaleDown = L.viewW * dpr > MAX_BUFFER_W ? MAX_BUFFER_W / (L.viewW * dpr) : 1;
+      const bw = Math.max(1, Math.round(L.viewW * dpr * scaleDown * resScale));
+      const bh = Math.max(1, Math.round(L.viewH * dpr * scaleDown * resScale));
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw;
+        canvas.height = bh;
+      }
+      gl!.viewport(0, 0, canvas.width, canvas.height);
+      gl!.uniform2f(uRes, L.viewW, L.viewH);
+      gl!.uniform4fv(uSidebarRect, toCentered(L.sidebarRect));
+      gl!.uniform4fv(uTopBarRect, toCentered(L.topbarRect));
+      gl!.uniform1f(uSidebarR, L.sidebarRect.r);
+      gl!.uniform1f(uTopBarR, L.topbarRect.r);
+      animRef.current.dirtyLayout = false;
+    };
 
     const draw = (now: number) => {
+      rafId = 0;
+      if (document.hidden || failedOut) return;
       const st = animRef.current;
+
+      // Automatic frame-time watchdog during transitions: drop buffer scale or fall back smoothly
+      if ((st.melting || st.nightAnimating) && lastFrameAt > 0) {
+        const dt = now - lastFrameAt;
+        if (dt > 0 && dt < 500) {
+          frameDeltaSum += dt;
+          frameSamples += 1;
+          if (frameSamples >= 6) {
+            const avg = frameDeltaSum / frameSamples;
+            frameSamples = 0;
+            frameDeltaSum = 0;
+            if (avg > 45 && resScale > 0.65) {
+              resScale = 0.65;
+              st.dirtyLayout = true;
+            } else if (avg > 55 && resScale <= 0.65) {
+              failedOut = true;
+              onWebglFallback?.(true);
+              return;
+            }
+          }
+        }
+      } else {
+        frameSamples = 0;
+        frameDeltaSum = 0;
+      }
+      lastFrameAt = (st.melting || st.nightAnimating) ? now : 0;
+
+      if (st.dirtyLayout) {
+        syncLayoutUniforms();
+      }
 
       if (st.nightAnimating) {
         const p = clamp01((now - st.nightStart) / nightDuration);
@@ -427,20 +509,60 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
       gl!.uniform1f(uMeltK, meltK);
       gl!.uniform2f(uMouse, st.mouseX, st.mouseY);
       gl!.uniform1f(uMouseActive, st.mouseActive);
-      gl!.uniform1f(uTime, now * 0.001);
       gl!.uniform4fv(uCardRect, rectArr);
       gl!.uniform2fv(uCardMeta, metaArr);
       gl!.drawArrays(gl!.TRIANGLE_STRIP, 0, 4);
 
-      rafId = window.requestAnimationFrame(draw);
+      // Demand-driven loop: 0% GPU usage when idle or behind a modal
+      if ((st.melting || st.nightAnimating) && !pausedRef.current && !document.hidden) {
+        rafId = window.requestAnimationFrame(draw);
+      }
     };
 
-    rafId = window.requestAnimationFrame(draw);
+    const scheduleDraw = () => {
+      if (rafId !== 0 || document.hidden || failedOut) return;
+      rafId = window.requestAnimationFrame(draw);
+    };
+    scheduleDrawRef.current = scheduleDraw;
+
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    let lastMouseAt = 0;
+    const onMouseMove = (e: MouseEvent) => {
+      if (pausedRef.current || isCoarsePointer) return;
+      const now = performance.now();
+      if (now - lastMouseAt < 32) return;
+      lastMouseAt = now;
+      animRef.current.mouseX = e.clientX;
+      animRef.current.mouseY = e.clientY;
+      animRef.current.mouseActive = 1;
+      scheduleDraw();
+    };
+    const onMouseLeave = () => {
+      if (pausedRef.current || isCoarsePointer) return;
+      animRef.current.mouseActive = 0;
+      scheduleDraw();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) scheduleDraw();
+    };
+
+    if (!isCoarsePointer) {
+      window.addEventListener('mousemove', onMouseMove, { passive: true });
+      window.addEventListener('mouseleave', onMouseLeave);
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+
+    syncLayoutUniforms();
+    scheduleDraw();
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseleave', onMouseLeave);
+      scheduleDrawRef.current = () => {};
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      if (!isCoarsePointer) {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseleave', onMouseLeave);
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
       texRefs.forEach((t) => gl?.deleteTexture(t));
       gl?.deleteBuffer(buf);
       gl?.deleteProgram(prog);
@@ -452,10 +574,8 @@ export const LiquidGlassCanvas: React.FC<LiquidGlassCanvasProps> = ({
   return (
     <canvas
       ref={canvasRef}
-      width={STAGE_W}
-      height={STAGE_H}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 w-[1440px] h-[900px] block z-[1]"
+      className="no-print pointer-events-none fixed inset-0 w-full h-full block z-[1]"
     />
   );
 };

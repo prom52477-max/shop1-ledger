@@ -81,9 +81,20 @@ body.night {
   body {
     margin: 0;
     min-height: 100vh;
-    overflow: hidden;
+    min-height: 100dvh;
+    overflow-x: hidden;
     background-color: var(--lg-outer);
     transition: background-color 1.2s ease;
+  }
+
+  body.webgl-desktop {
+    overflow: hidden;
+  }
+
+  body.responsive-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
   }
 
   button:focus-visible,
@@ -100,10 +111,10 @@ body.night {
   font-variant-numeric: tabular-nums;
 }
 
-/* Liquid Glass Cards */
+/* Liquid Glass Cards — Desktop WebGL Shader Mode */
 .lg-card {
   position: absolute;
-  padding: 16px 18px;
+  padding: 15px 17px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -116,18 +127,74 @@ body.night {
   pointer-events: none;
 }
 
+/* Fluid Glass Cards & Bars inside @layer components so Tailwind utilities (hidden, lg:flex) always win */
+@layer components {
+  /* Zero backdrop-filter below 1024px guarantees locked 60fps scrolling on phones */
+  .lg-card-fluid {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 14px 15px;
+    border-radius: 20px;
+    color: var(--lg-ink);
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.91) 0%, rgba(244, 249, 255, 0.84) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.86);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 22px rgba(15, 28, 46, 0.11);
+    contain: layout style;
+    transition: color 0.45s ease, background-color 0.45s ease, border-color 0.45s ease;
+  }
+  body.night .lg-card-fluid {
+    background: linear-gradient(155deg, rgba(13, 26, 46, 0.90) 0%, rgba(10, 20, 38, 0.83) 100%);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 10px 26px rgba(2, 6, 23, 0.34);
+  }
+  @media (min-width: 1024px) {
+    .lg-card-fluid {
+      backdrop-filter: blur(10px) saturate(135%);
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.80) 0%, rgba(244, 249, 255, 0.72) 100%);
+    }
+    body.night .lg-card-fluid {
+      background: linear-gradient(155deg, rgba(13, 26, 46, 0.80) 0%, rgba(10, 20, 38, 0.72) 100%);
+    }
+  }
+
+  /* Sticky Mobile/Tablet Header & Bottom Navigation Dock */
+  .lg-bar-fluid {
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    box-shadow: 0 8px 24px rgba(15, 28, 46, 0.12);
+    color: var(--lg-ink);
+    transform: translateZ(0);
+  }
+  body.night .lg-bar-fluid {
+    background: rgba(11, 22, 40, 0.92);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 10px 28px rgba(2, 6, 23, 0.42);
+  }
+  @media (min-width: 1024px) {
+    .lg-bar-fluid {
+      backdrop-filter: blur(12px) saturate(140%);
+      background: rgba(255, 255, 255, 0.78);
+    }
+    body.night .lg-bar-fluid {
+      background: rgba(11, 22, 40, 0.78);
+    }
+  }
+}
+
 body.no-webgl .lg-card,
 body.no-webgl .lg-sidebar,
 body.no-webgl .lg-topbar {
-  background: rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(18px) saturate(135%);
-  border: 1px solid rgba(255, 255, 255, 0.75);
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(14px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
   box-shadow: 0 12px 32px rgba(15, 28, 46, 0.14);
 }
 body.no-webgl.night .lg-card,
 body.no-webgl.night .lg-sidebar,
 body.no-webgl.night .lg-topbar {
-  background: rgba(13, 25, 44, 0.72);
+  background: rgba(13, 25, 44, 0.82);
   border-color: rgba(255, 255, 255, 0.18);
 }
 
@@ -138,6 +205,7 @@ body.no-webgl.night .lg-topbar {
   gap: 8px;
   margin-bottom: 10px;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .lg-card-title {
   font-size: 13.5px;
@@ -146,7 +214,7 @@ body.no-webgl.night .lg-topbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 .lg-card-title svg {
   color: var(--lg-accent);
@@ -159,23 +227,30 @@ body.no-webgl.night .lg-topbar {
 }
 
 .lg-kpi-label {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.45;
+  padding-top: 2px;
   color: var(--lg-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 .lg-kpi-val {
-  font-size: 27px;
+  font-size: clamp(1.22rem, 2.2vw, 1.68rem);
   font-weight: 700;
   letter-spacing: -0.025em;
-  line-height: 1.15;
+  line-height: 1.18;
   color: var(--lg-ink);
 }
 .lg-kpi-row {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   margin-top: auto;
+  padding-top: 8px;
 }
 
 .lg-pill {
@@ -195,7 +270,7 @@ body.no-webgl.night .lg-topbar {
 .lg-pill.slate { background: var(--lg-pill-bg); color: var(--lg-ink-2); border: 1px solid var(--lg-line); }
 
 .lg-action-btn {
-  height: 25px;
+  height: 26px;
   padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--lg-line);
@@ -213,7 +288,7 @@ body.no-webgl.night .lg-topbar {
 .lg-action-btn:hover { background: var(--lg-pill-hover); color: var(--lg-ink); }
 
 .lg-btn-solid {
-  height: 31px;
+  min-height: 32px;
   padding: 0 12px;
   border-radius: 10px;
   border: 0;
@@ -226,12 +301,13 @@ body.no-webgl.night .lg-topbar {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
+  white-space: nowrap;
   transition: opacity 0.15s;
 }
 .lg-btn-solid:hover { opacity: 0.92; }
 
 .lg-btn-soft {
-  height: 31px;
+  min-height: 32px;
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid var(--lg-line-strong);
@@ -244,6 +320,7 @@ body.no-webgl.night .lg-topbar {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.18s;
 }
 .lg-btn-soft:hover { background: var(--lg-pill-hover); }
@@ -257,7 +334,7 @@ body.no-webgl.night .lg-topbar {
 .lg-bar-fill {
   height: 100%;
   border-radius: 999px;
-  transition: width 0.82s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 0.72s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .lg-table {
@@ -284,28 +361,34 @@ body.no-webgl.night .lg-topbar {
 
 .lg-scroll {
   overflow-y: auto;
+  overflow-x: auto;
   min-height: 0;
   flex: 1;
   padding-right: 4px;
+  -webkit-overflow-scrolling: touch;
 }
-.lg-scroll::-webkit-scrollbar { width: 5px; }
+.lg-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
 .lg-scroll::-webkit-scrollbar-thumb {
   background: var(--lg-line-strong);
   border-radius: 999px;
 }
 
+.lg-no-scrollbar::-webkit-scrollbar { display: none; }
+.lg-no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* GPU-composited opacity pulse (zero box-shadow repaint) */
 .lg-pulse-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: #10b981;
   display: inline-block;
-  animation: lgPulse 2s infinite;
+  will-change: opacity;
+  animation: lgPulse 2.1s ease-in-out infinite;
 }
 @keyframes lgPulse {
-  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
-  70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
 }
 
 .lg-header-shadow {
@@ -316,7 +399,7 @@ body.night .lg-header-shadow {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html, body, .lg-card, .lg-bar-fill {
+  html, body, .lg-card, .lg-card-fluid, .lg-bar-fill, .lg-pulse-dot {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
