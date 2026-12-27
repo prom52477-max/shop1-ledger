@@ -4,10 +4,12 @@ import {
   ArrowLeftRight,
   BookOpenCheck,
   Boxes,
+  Camera,
   Database,
   LayoutDashboard,
   Plus,
   Search,
+  Settings,
 } from 'lucide-react';
 import type { TabId } from '../../types/shop';
 import { formatThaiFullDate } from '../../utils/format';
@@ -26,6 +28,7 @@ interface AppShellProps {
 
 const PAGE_TITLES: Record<TabId, string> = {
   overview: 'ภาพรวมร้านค้า',
+  scanner: 'สแกนรูปและคิดราคา',
   ledger: 'รายรับ-รายจ่าย',
   credits: 'สมุดเซ็นของ',
   shelf: 'ของรอวางขาย',
@@ -53,30 +56,52 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenPrimaryAdd,
   children,
 }) => {
-  const navItems: Array<{
+  const desktopNavItems: Array<{
     id: TabId;
     label: string;
-    mobileLabel: string;
     count?: number;
     icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   }> = [
-    { id: 'overview', label: 'ภาพรวมร้านค้า', mobileLabel: 'ภาพรวม', icon: LayoutDashboard },
-    { id: 'ledger', label: 'รายรับ-รายจ่าย', mobileLabel: 'บัญชี', icon: ArrowLeftRight },
+    { id: 'overview', label: 'ภาพรวมร้านค้า', icon: LayoutDashboard },
+    { id: 'scanner', label: 'สแกนรูป / คิดเงิน', icon: Camera },
+    { id: 'ledger', label: 'รายรับ-รายจ่าย', icon: ArrowLeftRight },
     {
       id: 'credits',
       label: 'สมุดเซ็นของ',
-      mobileLabel: 'เซ็นของ',
       count: unpaidCount > 0 ? unpaidCount : undefined,
       icon: BookOpenCheck,
     },
     {
       id: 'shelf',
       label: 'ของรอวางขาย',
+      count: backstockCount > 0 ? backstockCount : undefined,
+      icon: Boxes,
+    },
+    { id: 'backup', label: 'ตั้งค่าและสำรอง', icon: Database },
+  ];
+
+  // Keep mobile bottom navigation strictly 5 tabs; Settings/Backup lives in top header icon.
+  const mobileNavItems: Array<{
+    id: TabId;
+    mobileLabel: string;
+    count?: number;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  }> = [
+    { id: 'overview', mobileLabel: 'ภาพรวม', icon: LayoutDashboard },
+    { id: 'scanner', mobileLabel: 'สแกน/คิดเงิน', icon: Camera },
+    { id: 'ledger', mobileLabel: 'บัญชี', icon: ArrowLeftRight },
+    {
+      id: 'credits',
+      mobileLabel: 'เซ็นของ',
+      count: unpaidCount > 0 ? unpaidCount : undefined,
+      icon: BookOpenCheck,
+    },
+    {
+      id: 'shelf',
       mobileLabel: 'รอวาง',
       count: backstockCount > 0 ? backstockCount : undefined,
       icon: Boxes,
     },
-    { id: 'backup', label: 'ตั้งค่าและสำรอง', mobileLabel: 'สำรอง', icon: Database },
   ];
 
   const primaryAddLabel =
@@ -99,7 +124,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <nav aria-label="เมนูหลัก" className="flex-1 p-3 space-y-1">
-          {navItems.map((item) => {
+          {desktopNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -148,7 +173,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Sticky Single-Line Header */}
-        <header className="no-print sticky top-0 z-30 h-[60px] bg-white/95 backdrop-blur border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-3">
+        <header className="no-print sticky top-0 z-30 h-[60px] bg-white/95 backdrop-blur border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="md:hidden">
               <BrandMark />
@@ -168,7 +193,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               className="hidden sm:inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-xs font-medium text-[#64748B] cursor-pointer transition-colors"
             >
               <Search className="w-3.5 h-3.5" />
-              <span>ค้นหา...</span>
+              <span>ค้นหา</span>
               <kbd className="px-1.5 py-0.5 text-[10px] bg-white border border-[#CBD5E1] rounded text-[#475569]">
                 ⌘K
               </kbd>
@@ -180,6 +205,19 @@ export const AppShell: React.FC<AppShellProps> = ({
               className="sm:hidden inline-flex items-center justify-center h-9 w-9 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] cursor-pointer"
             >
               <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab('backup')}
+              aria-label="ตั้งค่าและสำรองข้อมูล"
+              className={[
+                'md:hidden inline-flex items-center justify-center h-9 w-9 rounded-lg border cursor-pointer transition-colors',
+                activeTab === 'backup'
+                  ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                  : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]',
+              ].join(' ')}
+            >
+              <Settings className="w-4 h-4" />
             </button>
             <Button variant="primary" size="md" onClick={onOpenPrimaryAdd}>
               <Plus className="w-4 h-4" />
@@ -195,12 +233,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
+      {/* Mobile Bottom Navigation (5 items) */}
       <nav
         aria-label="เมนูหลักมือถือ"
         className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#E2E8F0] px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-5"
       >
-        {navItems.map((item) => {
+        {mobileNavItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
@@ -221,7 +259,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </span>
                 )}
               </span>
-              <span className={['text-[11px] mt-0.5 truncate max-w-full px-0.5', active ? 'font-semibold' : 'font-medium'].join(' ')}>
+              <span
+                className={[
+                  'text-[10px] mt-0.5 truncate max-w-full px-0.5',
+                  active ? 'font-semibold' : 'font-medium',
+                ].join(' ')}
+              >
                 {item.mobileLabel}
               </span>
             </button>

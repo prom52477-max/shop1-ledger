@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   BookOpenCheck,
   Boxes,
+  Camera,
   Check,
   Plus,
 } from 'lucide-react';
@@ -324,7 +325,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </button>
             ))}
           </div>
-          <span className="text-xs text-[#64748B]">บันทึกข้อมูลจริงด่วน</span>
+          <button
+            type="button"
+            onClick={() => onSelectTab('scanner')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer transition-colors"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            สแกนรูปคิดเงิน
+          </button>
         </div>
 
         <div className="p-4">

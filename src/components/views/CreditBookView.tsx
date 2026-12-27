@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Coins,
   FilePenLine,
+  FileText,
   Plus,
   Search,
   Trash2,
@@ -37,6 +39,8 @@ interface CreditBookViewProps {
   onSettleFull: (id: string, logToIncome: boolean) => void;
   onSettleCustomerAll: (customerName: string, logToIncome: boolean) => void;
   onDelete: (id: string) => void;
+  onOpenPhotoCreditScan?: () => void;
+  onOpenNoteStudio?: (scope: string) => void;
 }
 
 export const CreditBookView: React.FC<CreditBookViewProps> = ({
@@ -53,6 +57,8 @@ export const CreditBookView: React.FC<CreditBookViewProps> = ({
   onSettleFull,
   onSettleCustomerAll,
   onDelete,
+  onOpenPhotoCreditScan,
+  onOpenNoteStudio,
 }) => {
   const [viewMode, setViewMode] = useState<'items' | 'customers'>('items');
   const [statusFilter, setStatusFilter] = useState<'active' | CreditStatus | 'all'>('active');
@@ -161,6 +167,28 @@ export const CreditBookView: React.FC<CreditBookViewProps> = ({
           </p>
         </Card>
       </section>
+
+      {(onOpenPhotoCreditScan || onOpenNoteStudio) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2.5">
+          <p className="text-xs text-[#475569]">
+            ถ่ายรูปสมุดจดหนี้เพื่อบันทึกอัตโนมัติ (ฟรีด้วย Google Colab) หรือสร้างใบสรุป PDF สีพาสเทลส่งลูกค้า
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {onOpenPhotoCreditScan && (
+              <Button variant="primary" size="sm" onClick={onOpenPhotoCreditScan}>
+                <Camera className="w-3.5 h-3.5" />
+                ถ่ายรูปบันทึกเซ็นของ
+              </Button>
+            )}
+            {onOpenNoteStudio && (
+              <Button variant="emerald" size="sm" onClick={() => onOpenNoteStudio('unpaid')}>
+                <FileText className="w-3.5 h-3.5" />
+                สร้างไฟล์ PDF สีพาสเทล
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Inline Quick Add Credit Strip */}
       <Card padding="sm">
@@ -430,6 +458,16 @@ export const CreditBookView: React.FC<CreditBookViewProps> = ({
                         >
                           แก้ไขบิล
                         </button>
+                        {onOpenNoteStudio && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenNoteStudio(entry.customerName)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3" />
+                            ใบสรุป PDF
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onDelete(entry.id)}
@@ -505,6 +543,16 @@ export const CreditBookView: React.FC<CreditBookViewProps> = ({
                           {formatBaht(cs.totalOwed)}
                         </p>
                       </div>
+                      {onOpenNoteStudio && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => onOpenNoteStudio(cs.customerName)}
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          ใบแจ้งยอด PDF
+                        </Button>
+                      )}
                       {cs.unpaidCount > 0 && (
                         <Button
                           variant="emerald"

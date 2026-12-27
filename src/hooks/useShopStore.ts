@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  CatalogProduct,
   CreditEntry,
   CustomerCreditSummary,
   DailyChartPoint,
@@ -25,6 +26,7 @@ function createEmptyRealState(shopName = 'ร้านค้า 1', dailyGoal = 
     transactions: [],
     credits: [],
     shelfItems: [],
+    catalog: [],
   };
 }
 
@@ -32,7 +34,7 @@ function loadInitialState(): ShopState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createEmptyRealState();
-    const parsed = JSON.parse(raw) as ShopState;
+    const parsed = JSON.parse(raw) as Partial<ShopState>;
     if (
       parsed &&
       parsed.version === 1 &&
@@ -41,7 +43,14 @@ function loadInitialState(): ShopState {
       Array.isArray(parsed.shelfItems) &&
       parsed.meta
     ) {
-      return parsed;
+      return {
+        version: 1,
+        meta: parsed.meta,
+        transactions: parsed.transactions,
+        credits: parsed.credits,
+        shelfItems: parsed.shelfItems,
+        catalog: Array.isArray(parsed.catalog) ? parsed.catalog : [],
+      };
     }
     return createEmptyRealState();
   } catch {
@@ -185,6 +194,39 @@ export function useShopStore() {
           ...prev,
           meta: { ...prev.meta, updatedAt: new Date().toISOString() },
           credits: [entry, ...prev.credits],
+        };
+      });
+    },
+    [showToast],
+  );
+
+  const addCreditsBulk = useCallback(
+    (
+      entries: Array<
+        Omit<CreditEntry, 'id' | 'paidAmount' | 'status' | 'totalAmount'> & {
+          totalAmount?: number;
+        }
+      >,
+    ) => {
+      if (entries.length === 0) return;
+      const mapped: CreditEntry[] = entries.map((input) => ({
+        ...input,
+        id: generateId('cr'),
+        totalAmount: input.totalAmount ?? Math.max(0, input.quantity * input.unitPrice),
+        paidAmount: 0,
+        status: 'unpaid',
+      }));
+      const uniqueCustomers = new Set(mapped.map((e) => e.customerName.trim())).size;
+      setState((prev) => {
+        showToast(
+          `บันทึกบิลเซ็นของ ${mapped.length} รายการ (${uniqueCustomers} คน) ลงสมุดแล้ว`,
+          'amber',
+          prev,
+        );
+        return {
+          ...prev,
+          meta: { ...prev.meta, updatedAt: new Date().toISOString() },
+          credits: [...mapped, ...prev.credits],
         };
       });
     },
@@ -384,6 +426,26 @@ export function useShopStore() {
     [showToast],
   );
 
+  const addShelfItemsBulk = useCallback(
+    (items: Array<Omit<ShelfItem, 'id' | 'status' | 'placedAt'>>) => {
+      if (items.length === 0) return;
+      setState((prev) => {
+        const mapped: ShelfItem[] = items.map((it) => ({
+          ...it,
+          id: generateId('sh'),
+          status: 'backstock',
+        }));
+        showToast(`ส่งสินค้า ${mapped.length} รายการเข้าของรอวางขายแล้ว`, 'emerald', prev);
+        return {
+          ...prev,
+          meta: { ...prev.meta, updatedAt: new Date().toISOString() },
+          shelfItems: [...mapped, ...prev.shelfItems],
+        };
+      });
+    },
+    [showToast],
+  );
+
   const updateShelfItem = useCallback(
     (id: string, patch: Partial<Omit<ShelfItem, 'id'>>) => {
       setState((prev) => {
@@ -445,6 +507,117 @@ export function useShopStore() {
     [showToast],
   );
 
+  // --- Shop Price Catalog ("คลังราคาสินค้า") ---
+  const addCatalogProduct = useCallback(
+    (input: Omit<CatalogProduct, 'id' | 'updatedAt'>) => {
+      const now = new Date().toISOString();
+      setState((prev) => {
+        const existing = prev.catalog.find(
+          (c) => c.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
+        );
+        if (existing) {
+          showToast(`อัปเดตราคา "${input.name}" ในคลังแล้ว`, 'slate', prev);
+          return {
+            ...prev,
+            meta: { ...prev.meta, updatedAt: now },
+            catalog: prev.catalog.map((c) =>
+              c.id === existing.id ? { ...c, ...input, updatedAt: now } : c,
+            ),
+          };
+        }
+        showToast(`เพิ่ม "${input.name}" เข้าคลังราคาสินค้าแล้ว`, 'emerald', prev);
+        return {
+          ...prev,
+          meta: { ...prev.meta, updatedAt: now },
+          catalog: [{ ...input, id: generateId('cat'), updatedAt: now }, ...prev.catalog],
+        };
+      });
+    },
+    [showToast],
+  );
+
+  const upsertCatalogProducts = useCallback(
+    (items: Array<Omit<CatalogProduct, 'id' | 'updatedAt'>>) => {
+      if (items.length === 0) return;
+      const now = new Date().toISOString();
+      setState((prev) => {
+        const nextCatalog = [...prev.catalog];
+        for (const input of items) {
+          const idx = nextCatalog.findIndex(
+            (c) => c.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
+          );
+          if (idx >= 0) {
+            nextCatalog[idx] = {
+              ...nextCatalog[idx],
+              sellingPrice: input.sellingPrice > 0 ? input.sellingPrice : nextCatalog[idx].sellingPrice,
+              costPrice: input.costPrice ?? nextCatalog[idx].costPrice,
+              unit: input.unit || nextCatalog[idx].unit,
+              category: input.category || nextCatalog[idx].category,
+              updatedAt: now,
+            };
+          } else {
+            nextCatalog.unshift({ ...input, id: generateId('cat'), updatedAt: now });
+          }
+        }
+        return {
+          ...prev,
+          meta: { ...prev.meta, updatedAt: now },
+          catalog: nextCatalog,
+        };
+      });
+    },
+    [],
+  );
+
+  const importCatalogBulk = useCallback(
+    (rows: Array<Omit<CatalogProduct, 'id' | 'updatedAt'>>) => {
+      if (rows.length === 0) return;
+      const now = new Date().toISOString();
+      setState((prev) => {
+        const nextCatalog = [...prev.catalog];
+        for (const input of rows) {
+          const idx = nextCatalog.findIndex(
+            (c) => c.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
+          );
+          if (idx >= 0) nextCatalog[idx] = { ...nextCatalog[idx], ...input, updatedAt: now };
+          else nextCatalog.unshift({ ...input, id: generateId('cat'), updatedAt: now });
+        }
+        showToast(`นำเข้าสินค้าเข้าคลัง ${rows.length} รายการแล้ว`, 'emerald', prev);
+        return { ...prev, meta: { ...prev.meta, updatedAt: now }, catalog: nextCatalog };
+      });
+    },
+    [showToast],
+  );
+
+  const updateCatalogProduct = useCallback(
+    (id: string, patch: Partial<Omit<CatalogProduct, 'id'>>) => {
+      const now = new Date().toISOString();
+      setState((prev) => {
+        showToast('แก้ไขข้อมูลสินค้าในคลังแล้ว', 'slate', prev);
+        return {
+          ...prev,
+          meta: { ...prev.meta, updatedAt: now },
+          catalog: prev.catalog.map((c) => (c.id === id ? { ...c, ...patch, updatedAt: now } : c)),
+        };
+      });
+    },
+    [showToast],
+  );
+
+  const deleteCatalogProduct = useCallback(
+    (id: string) => {
+      setState((prev) => {
+        showToast('ลบสินค้าออกจากคลังแล้ว', 'rose', prev);
+        return {
+          ...prev,
+          meta: { ...prev.meta, updatedAt: new Date().toISOString() },
+          catalog: prev.catalog.filter((c) => c.id !== id),
+        };
+      });
+    },
+    [showToast],
+  );
+
   // --- Meta & Backup ---
   const updateMeta = useCallback(
     (patch: Partial<ShopMeta>) => {
@@ -461,7 +634,11 @@ export function useShopStore() {
     (next: ShopState) => {
       setState((prev) => {
         showToast('นำเข้าข้อมูลสำรองเรียบร้อยแล้ว', 'emerald', prev);
-        return { ...next, meta: { ...next.meta, updatedAt: new Date().toISOString() } };
+        return {
+          ...next,
+          catalog: Array.isArray(next.catalog) ? next.catalog : [],
+          meta: { ...next.meta, updatedAt: new Date().toISOString() },
+        };
       });
     },
     [showToast],
@@ -612,6 +789,7 @@ export function useShopStore() {
     updateTransaction,
     deleteTransaction,
     addCredit,
+    addCreditsBulk,
     updateCredit,
     updateCreditNote,
     recordCreditPayment,
@@ -619,9 +797,15 @@ export function useShopStore() {
     settleAllCustomerCredits,
     deleteCredit,
     addShelfItem,
+    addShelfItemsBulk,
     updateShelfItem,
     toggleShelfStatus,
     deleteShelfItem,
+    addCatalogProduct,
+    upsertCatalogProducts,
+    importCatalogBulk,
+    updateCatalogProduct,
+    deleteCatalogProduct,
     updateMeta,
     importState,
     clearAllData,

@@ -1,4 +1,5 @@
-import type { CreditEntry, ShelfItem, ShopState, Transaction } from '../types/shop';
+import type { CatalogProduct, CreditEntry, ShelfItem, ShopState, Transaction } from '../types/shop';
+import { clampMoney, neutralizeCsvFormula, safeJsonParse, sanitizeText } from './security';
 
 const THAI_MONTHS_SHORT = [
   'ม.ค.',
@@ -103,8 +104,8 @@ export function generateId(prefix: string): string {
 }
 
 function escapeCSVCell(value: unknown): string {
-  const str = String(value ?? '');
-  const escaped = str.replace(/"/g, '""');
+  const safe = neutralizeCsvFormula(value);
+  const escaped = safe.replace(/"/g, '""');
   return `"${escaped}"`;
 }
 
@@ -154,8 +155,10 @@ export function exportToJson(state: ShopState): void {
   triggerDownload(blob, `shop1-backup-${getTodayISO()}.json`);
 }
 
+const MAX_IMPORT_ROWS = 5000;
+
 export function parseImportedJson(raw: string): ShopState {
-  const parsed = JSON.parse(raw) as Partial<ShopState>;
+  const parsed = safeJsonParse<Partial<ShopState>>(raw, 5_000_000);
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('โครงสร้างไฟล์ไม่ถูกต้อง');
   }
@@ -163,24 +166,139 @@ export function parseImportedJson(raw: string): ShopState {
     throw new Error('ไม่พบข้อมูลบัญชี สมุดเซ็นของ หรือรายการของวางขายในไฟล์นี้');
   }
   const meta = parsed.meta as Partial<ShopState['meta']> | undefined;
+  const transactions: Transaction[] = parsed.transactions
+    .slice(0, MAX_IMPORT_ROWS)
+    .filter((t): t is Transaction => Boolean(t && typeof t === 'object'))
+    .map((t) => ({
+      id: sanitizeText(t.id || generateId('tx'), 64),
+      type: (t.type === 'expense' ? 'expense' : 'income') as Transaction['type'],
+      title: sanitizeText(t.title, 160) || 'รายการนำเข้า',
+      category: sanitizeText(t.category, 80) || 'ทั่วไป',
+      amount: clampMoney(t.amount),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(t.date ?? '')) ? String(t.date) : getTodayISO(),
+      time: /^\d{2}:\d{2}/.test(String(t.time ?? '')) ? String(t.time).slice(0, 5) : getCurrentTimeHHMM(),
+      note: t.note ? sanitizeText(t.note, 300) : undefined,
+      linkedCreditId: t.linkedCreditId ? sanitizeText(t.linkedCreditId, 64) : undefined,
+    }))
+    .filter((t) => t.amount > 0);
+
+  const credits: CreditEntry[] = parsed.credits
+    .slice(0, MAX_IMPORT_ROWS)
+    .filter((c): c is CreditEntry => Boolean(c && typeof c === 'object'))
+    .map((c) => {
+      const qty = Math.max(1, Math.min(100_000, Number(c.quantity) || 1));
+      const unitPrice = clampMoney(c.unitPrice);
+      const totalAmount = clampMoney(c.totalAmount ?? qty * unitPrice);
+      const paidAmount = Math.min(totalAmount, clampMoney(c.paidAmount));
+      const status: CreditEntry['status'] =
+        paidAmount >= totalAmount && totalAmount > 0 ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid';
+      return {
+        id: sanitizeText(c.id || generateId('cr'), 64),
+        customerName: sanitizeText(c.customerName, 120) || 'ไม่ระบุชื่อ',
+        phoneOrTag: c.phoneOrTag ? sanitizeText(c.phoneOrTag, 80) : undefined,
+        itemName: sanitizeText(c.itemName, 200) || 'สินค้า',
+        quantity: qty,
+        unitPrice,
+        totalAmount,
+        paidAmount,
+        note: sanitizeText(c.note ?? '', 400),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(c.date ?? '')) ? String(c.date) : getTodayISO(),
+        dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(c.dueDate ?? '')) ? String(c.dueDate) : undefined,
+        status,
+        paidAt: /^\d{4}-\d{2}-\d{2}$/.test(String(c.paidAt ?? '')) ? String(c.paidAt) : undefined,
+      };
+    });
+
+  const shelfItems: ShelfItem[] = parsed.shelfItems
+    .slice(0, MAX_IMPORT_ROWS)
+    .filter((s): s is ShelfItem => Boolean(s && typeof s === 'object'))
+    .map((s) => ({
+      id: sanitizeText(s.id || generateId('sh'), 64),
+      name: sanitizeText(s.name, 160) || 'สินค้า',
+      category: sanitizeText(s.category, 80) || 'ทั่วไป',
+      quantity: Math.max(1, Math.min(100_000, Number(s.quantity) || 1)),
+      unit: sanitizeText(s.unit, 40) || 'ชิ้น',
+      shelfZone: sanitizeText(s.shelfZone, 80) || 'ชั้นวางของชำ B',
+      priority: s.priority === 'urgent' ? 'urgent' : 'normal',
+      status: s.status === 'on_shelf' ? 'on_shelf' : 'backstock',
+      note: s.note ? sanitizeText(s.note, 300) : undefined,
+      addedDate: /^\d{4}-\d{2}-\d{2}$/.test(String(s.addedDate ?? '')) ? String(s.addedDate) : getTodayISO(),
+      placedAt: /^\d{4}-\d{2}-\d{2}$/.test(String(s.placedAt ?? '')) ? String(s.placedAt) : undefined,
+    }));
+
+  const rawCat = Array.isArray(parsed.catalog) ? parsed.catalog : [];
+  const catalog: CatalogProduct[] = rawCat
+    .slice(0, MAX_IMPORT_ROWS)
+    .filter((p): p is CatalogProduct => Boolean(p && typeof p === 'object'))
+    .map((p) => ({
+      id: sanitizeText(p.id || generateId('cat'), 64),
+      name: sanitizeText(p.name, 160),
+      sellingPrice: clampMoney(p.sellingPrice),
+      costPrice: p.costPrice !== undefined ? clampMoney(p.costPrice) : undefined,
+      unit: sanitizeText(p.unit, 40) || 'ชิ้น',
+      category: sanitizeText(p.category, 80) || 'เครื่องดื่ม',
+      barcode: p.barcode ? sanitizeText(p.barcode, 64) : undefined,
+      updatedAt: new Date().toISOString(),
+    }))
+    .filter((p) => p.name && p.sellingPrice > 0);
+
   return {
     version: 1,
     meta: {
-      shopName:
-        typeof meta?.shopName === 'string' && meta.shopName.trim() ? meta.shopName.trim() : 'ร้านค้า 1',
-      dailyGoal:
-        Number.isFinite(Number(meta?.dailyGoal)) && Number(meta?.dailyGoal) >= 0
-          ? Number(meta?.dailyGoal)
-          : 0,
+      shopName: sanitizeText(meta?.shopName, 80) || 'ร้านค้า 1',
+      dailyGoal: clampMoney(meta?.dailyGoal),
       updatedAt: new Date().toISOString(),
     },
-    transactions: parsed.transactions as Transaction[],
-    credits: parsed.credits as CreditEntry[],
-    shelfItems: parsed.shelfItems as ShelfItem[],
+    transactions,
+    credits,
+    shelfItems,
+    catalog,
   };
 }
 
+export function exportCatalogCSV(catalog: CatalogProduct[]): void {
+  const headers = ['ชื่อสินค้า', 'ราคาขาย (บาท)', 'ราคาทุน (บาท)', 'หน่วย', 'หมวดหมู่', 'บาร์โค้ด'];
+  const rows = catalog.map((c) => [
+    c.name,
+    c.sellingPrice,
+    c.costPrice ?? '',
+    c.unit,
+    c.category,
+    c.barcode ?? '',
+  ]);
+  const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCSVCell).join(',')).join('\r\n');
+  triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `shop1-catalog-${getTodayISO()}.csv`);
+}
+
+export function parseCatalogCSV(raw: string): Omit<CatalogProduct, 'id' | 'updatedAt'>[] {
+  if (raw.length > 5_000_000) throw new Error('ไฟล์ CSV ใหญ่เกินกำหนด (สูงสุด 5 MB)');
+  const clean = raw.replace(/^\uFEFF/, '').trim();
+  const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error('ไฟล์ CSV ต้องมีแถวหัวตารางและรายการสินค้าอย่างน้อย 1 แถว');
+  }
+  const rows: Omit<CatalogProduct, 'id' | 'updatedAt'>[] = [];
+  for (let i = 1; i < lines.length; i += 1) {
+    const cols = parseCSVLine(lines[i]);
+    if (cols.length < 2) continue;
+    const name = cols[0] || '';
+    const sellingPrice = Number((cols[1] || '').replace(/[,฿\s]/g, ''));
+    const rawCost = (cols[2] || '').replace(/[,฿\s]/g, '');
+    const costPrice = rawCost && Number.isFinite(Number(rawCost)) && Number(rawCost) >= 0 ? Number(rawCost) : undefined;
+    const unit = cols[3] || 'ชิ้น';
+    const category = cols[4] || 'เครื่องดื่ม';
+    const barcode = cols[5] || undefined;
+    if (!name || !Number.isFinite(sellingPrice) || sellingPrice <= 0) continue;
+    rows.push({ name, sellingPrice, costPrice, unit, category, barcode });
+  }
+  if (rows.length === 0) {
+    throw new Error('ไม่พบสินค้าที่อ่านได้ในไฟล์ CSV กรุณาใช้รูปแบบ [ชื่อสินค้า, ราคาขาย, ราคาทุน, หน่วย, หมวดหมู่, บาร์โค้ด]');
+  }
+  return rows;
+}
+
 export function parseTransactionsCSV(raw: string): Omit<Transaction, 'id'>[] {
+  if (raw.length > 5_000_000) throw new Error('ไฟล์ CSV ใหญ่เกินกำหนด (สูงสุด 5 MB)');
   const clean = raw.replace(/^\uFEFF/, '').trim();
   const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) {

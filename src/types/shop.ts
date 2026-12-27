@@ -47,6 +47,93 @@ export interface ShelfItem {
   placedAt?: string;
 }
 
+export interface CatalogProduct {
+  id: string;
+  name: string;
+  sellingPrice: number;
+  costPrice?: number;
+  unit: string;
+  category: string;
+  barcode?: string;
+  updatedAt: string;
+}
+
+export type ScanMode = 'checkout' | 'credit_log' | 'receipt' | 'restock';
+export type PriceSource = 'catalog' | 'image_label' | 'receipt' | 'suggested' | 'manual';
+
+export interface ScanLineItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  costPrice?: number;
+  category: string;
+  priceSource: PriceSource;
+  suggestedPrice?: number;
+  matchedCatalogId?: string;
+  confidence?: number;
+  note?: string;
+  saveToCatalog?: boolean;
+}
+
+export interface CreditScanItem {
+  id: string;
+  customerName: string;
+  phoneOrTag?: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  priceSource: PriceSource;
+  suggestedPrice?: number;
+  matchedCatalogId?: string;
+  date: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
+  note: string;
+  confidence?: number;
+}
+
+export type NoteSheetTheme = 'pastel_notebook' | 'formal_receipt';
+
+export interface NoteSheetLine {
+  id: string;
+  name: string;
+  quantity: number;
+  unit?: string;
+  unitPrice: number;
+  totalAmount: number;
+  paidAmount: number;
+  status: 'unpaid' | 'partial' | 'paid';
+  date?: string;
+  dueDate?: string;
+  note?: string;
+}
+
+export interface NoteSheetGroup {
+  groupTitle: string;
+  subtitle?: string;
+  totalAmount: number;
+  totalPaid: number;
+  totalOwed: number;
+  items: NoteSheetLine[];
+}
+
+export interface NoteSheetPayload {
+  title: string;
+  subtitle: string;
+  shopName: string;
+  generatedDate: string; // YYYY-MM-DD
+  kind: 'credit_summary' | 'customer_bill' | 'checkout_bill';
+  groups: NoteSheetGroup[];
+  grandTotal: number;
+  grandOwed: number;
+  grandPaid: number;
+  discountAmount?: number;
+  vatAmount?: number;
+  footerNote?: string;
+}
+
 export interface ShopMeta {
   shopName: string;
   dailyGoal: number; // 0 means target disabled
@@ -59,9 +146,10 @@ export interface ShopState {
   transactions: Transaction[];
   credits: CreditEntry[];
   shelfItems: ShelfItem[];
+  catalog: CatalogProduct[];
 }
 
-export type TabId = 'overview' | 'ledger' | 'credits' | 'shelf' | 'backup';
+export type TabId = 'overview' | 'scanner' | 'ledger' | 'credits' | 'shelf' | 'backup';
 
 export interface ToastNotice {
   id: number;
@@ -95,6 +183,13 @@ export interface ZoneSummary {
   backstock: number;
   urgent: number;
   pct: number;
+}
+
+export interface CreditDraft {
+  itemName: string;
+  quantity: number;
+  unitPrice: number;
+  note: string;
 }
 
 export const INCOME_CATEGORIES = [
